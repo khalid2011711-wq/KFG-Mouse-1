@@ -27,11 +27,13 @@ object CloudAgent {
         Return ONLY one JSON object for the SINGLE next step:
         {"action":"","id":-1,"x":-1,"y":-1,"x2":-1,"y2":-1,"text":"","direction":"","thought":"","note":"","sensitive":false}
         Actions: tap, long_press, type, enter, swipe, drag, back, home, recents, notifications,
-        open_app, wait, ask_user, done.
+        open_app, wait, ask_user, done, multi_tap, hold_tap, pinch.
         - Prefer "id" from the element list. Use x,y (0-1000 scale) only if the target is not listed.
         - type: id of the input field and the full text.
         - swipe: direction is finger movement. Swipe up to see content below.
         - drag: from x,y to x2,y2.
+        - multi_tap: tap (x,y) and (x2,y2) together. hold_tap: hold (x,y) while tapping (x2,y2). Give x,y,x2,y2.
+        - pinch: zoom around x,y; text is "in" or "out".
         - open_app: text must be an exact name from the installed apps list.
         - thought: short Arabic sentence saying what you are doing now.
         - note: the numbered list of subtasks, marking which are finished and which is current.
