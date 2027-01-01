@@ -150,4 +150,580 @@ class KfgAccessibilityService : AccessibilityService() {
 
         var startX = 0
         var startY = 0
-        var 
+        var touchX = 0f
+        var touchY = 0f
+        var moved = false
+        bubble.setOnTouchListener { _, e ->
+            val dx = e.rawX - touchX
+            val dy = e.rawY - touchY
+            when (e.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    startX = bubbleParams.x
+                    startY = bubbleParams.y
+                    touchX = e.rawX
+                    touchY = e.rawY
+                    moved = false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (moved || Math.abs(dx) > dp(8) || Math.abs(dy) > dp(8)) {
+                        moved = true
+                        closeMenu()
+                        bubbleParams.x = startX + dx.toInt()
+                        bubbleParams.y = startY + dy.toInt()
+                        wm.updateViewLayout(bubble, bubbleParams)
+                    }
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!moved) {
+                        if (menu.isEmpty()) openMenu() else closeMenu()
+                    }
+                }
+            }
+            true
+        }
+        wm.addView(bubble, bubbleParams)
+    }
+
+    private fun openMenu() {
+        val side = if (bubbleParams.x < screen().x / 2) 1 else -1
+        val items = listOf<Pair<String, () -> Unit>>(
+            "🎤" to { listen() },
+            "⌨️" to { showKeyboard() },
+            "⚙️" to { openSettings() },
+            "⏹" to {
+                recognizer?.cancel()
+                asking = false
+                stopAgent("تم الإيقاف")
+            }
+        )
+        val offsets = listOf(0 to -76, 62 to -36, 62 to 36, 0 to 76)
+        items.forEachIndexed { i, item ->
+            val b = chip(item.first, if (i == 3) "#DC2626" else "#0284C7", 20f)
+            val p = params(dp(52), dp(52), touchable)
+            p.x = bubbleParams.x + dp(offsets[i].first) * side
+            p.y = bubbleParams.y + dp(offsets[i].second)
+            b.setOnClickListener {
+                closeMenu()
+                item.second()
+            }
+            wm.addView(b, p)
+            menu.add(b)
+        }
+    }
+
+    private fun closeMenu() {
+        menu.forEach { try { wm.removeView(it) } catch (_: Exception) {} }
+        menu.clear()
+    }
+
+    private fun closePanel() {
+        panel?.let { try { wm.removeView(it) } catch (_: Exception) {} }
+        panel = null
+    }
+
+    private fun createStatus() {
+        status = chip("", "#E60F172A", 13f)
+        status.maxLines = 4
+        status.visibility = View.GONE
+        val p = params(dp(300), WindowManager.LayoutParams.WRAP_CONTENT, passive)
+        p.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+        p.y = dp(36)
+        wm.addView(status, p)
+    }
+
+    private fun say(msg: String) {
+        status.text = msg
+        status.visibility = View.VISIBLE
+    }
+
+    private fun openSettings() {
+        stopAgent("")
+        status.visibility = View.GONE
+        startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
+    private fun showKeyboard() {
+        closePanel()
+        if (running) stopAgent("اكتب أمرك")
+        val row = LinearLayout(this)
+        row.background = round("#F20F172A", 24)
+        row.setPadding(dp(8), dp(8), dp(8), dp(8))
+
+        val input = EditText(this)
+        input.hint = "اكتب الأمر..."
+        input.setTextColor(Color.WHITE)
+        input.setHintTextColor(Color.GRAY)
+
+        val send = chip("تنفيذ", "#16A34A", 14f)
+        send.setOnClickListener {
+            val text = input.text.toString().trim()
+            closePanel()
+            if (text.isNotEmpty()) ui.postDelayed({ start(text) }, 700)
+        }
+        val close = chip("✕", "#64748B", 14f)
+        close.setOnClickListener { closePanel() }
+
+        row.addView(input, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(send)
+        row.addView(close)
+
+        val p = params(screen().x - dp(24), WindowManager.LayoutParams.WRAP_CONTENT, 0)
+        p.x = dp(12)
+        p.y = dp(90)
+        wm.addView(row, p)
+        panel = row
+        input.requestFocus()
+    }
+
+    private fun listen() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            say("فعّل إذن الميكروفون من التطبيق أولاً")
+            return
+        }
+        if (running) stopAgent("")
+        say("تحدث الآن...")
+        recognizer?.destroy()
+        val r = SpeechRecognizer.createSpeechRecognizer(this)
+        recognizer = r
+        r.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) {}
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() {}
+            override fun onPartialResults(partialResults: Bundle?) {}
+            override fun onEvent(eventType: Int, params: Bundle?) {}
+            override fun onError(error: Int) {
+                say("تعذر سماع الأمر (رمز $error)")
+            }
+            override fun onResults(results: Bundle?) {
+                val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                if (spoken.isNullOrBlank()) say("لم يصل نص صوتي") else start(spoken)
+            }
+        })
+        val prefs = getSharedPreferences("kfg_prefs", Context.MODE_PRIVATE)
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, prefs.getString("voice_lang", "ar-SA"))
+        r.startListening(intent)
+    }
+
+    // ---------- تنفيذ المهمة ----------
+
+    private fun start(text: String) {
+        val prefs = getSharedPreferences("kfg_prefs", Context.MODE_PRIVATE)
+        if (prefs.getString("api_key", "").isNullOrBlank()) {
+            say("أدخل مفتاح API من الإعدادات")
+            return
+        }
+        if (asking) {
+            history.add("User answered: $text")
+            goal = "$goal. $text"
+        } else {
+            history.clear()
+            goal = text
+        }
+        asking = false
+        running = true
+        runId++
+        steps = 0
+        repeats = 0
+        lastSignature = ""
+        val main = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        apps = packageManager.queryIntentActivities(main, 0)
+            .joinToString(", ") { it.loadLabel(packageManager).toString() }
+        say("الهدف: $goal")
+        later(500)
+    }
+
+    private fun stopAgent(msg: String) {
+        runId++
+        running = false
+        ui.removeCallbacksAndMessages(null)
+        animator?.cancel()
+        closePanel()
+        cursor.visibility = View.GONE
+        showOverlays(true)
+        passThrough(false)
+        say(msg)
+        ui.postDelayed({ status.visibility = View.GONE }, 8000)
+    }
+
+    private fun later(delay: Long) {
+        ui.postDelayed({ step() }, delay)
+    }
+
+    private fun showOverlays(show: Boolean) {
+        val a = if (show) 1f else 0f
+        bubble.alpha = a
+        status.alpha = a
+        cursor.alpha = a
+    }
+
+    private fun step() {
+        if (!running) return
+        if (steps >= 40) {
+            stopAgent("توقف بعد 40 خطوة. أعطني أمراً لإكمال الباقي")
+            return
+        }
+        steps++
+        closeMenu()
+        showOverlays(false)
+        val myRun = runId
+        ui.postDelayed({
+            capture { image ->
+                if (running && myRun == runId) {
+                    showOverlays(true)
+                    think(image, myRun)
+                }
+            }
+        }, 150)
+    }
+
+    private fun capture(done: (String?) -> Unit) {
+        val secret = allNodes().any { it.isPassword }
+        if (Build.VERSION.SDK_INT < 30 || secret) {
+            done(null)
+            return
+        }
+        takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor,
+            object : AccessibilityService.TakeScreenshotCallback {
+                override fun onSuccess(result: AccessibilityService.ScreenshotResult) {
+                    val buffer = result.hardwareBuffer
+                    val bitmap = Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)
+                        ?.copy(Bitmap.Config.ARGB_8888, false)
+                    buffer.close()
+                    if (bitmap == null) {
+                        done(null)
+                        return
+                    }
+                    val scale = 1024f / maxOf(bitmap.width, bitmap.height)
+                    val small = Bitmap.createScaledBitmap(
+                        bitmap, (bitmap.width * scale).toInt(), (bitmap.height * scale).toInt(), true
+                    )
+                    val out = ByteArrayOutputStream()
+                    small.compress(Bitmap.CompressFormat.JPEG, 60, out)
+                    done(Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP))
+                }
+
+                override fun onFailure(errorCode: Int) {
+                    done(null)
+                }
+            })
+    }
+
+    private fun think(image: String?, myRun: Int) {
+        val prefs = getSharedPreferences("kfg_prefs", Context.MODE_PRIVATE)
+        val key = prefs.getString("api_key", "") ?: ""
+        val model = prefs.getString("model", "gemini-flash-latest") ?: "gemini-flash-latest"
+        val size = screen()
+
+        nodes = allNodes()
+            .filter { it.isVisibleToUser && (it.isClickable || it.isEditable || it.isScrollable || labelOf(it).isNotEmpty()) }
+            .take(100)
+        val list = nodes.mapIndexed { i, n ->
+            val r = bounds(n)
+            val type = if (n.isEditable) "input" else if (n.isClickable) "button"
+                else if (n.isScrollable) "scroll" else "text"
+            "[$i] $type \"${labelOf(n).take(200)}\" @(${r.centerX() * 1000 / size.x},${r.centerY() * 1000 / size.y})"
+        }.joinToString("\n")
+
+        val currentGoal = goal
+        val past = history.toList()
+        val installed = apps
+        worker.execute {
+            val s = CloudAgent.nextStep(key, model, currentGoal, list, installed, past, image)
+            ui.post {
+                if (running && myRun == runId) handle(s)
+            }
+        }
+    }
+
+    private fun handle(s: AgentStep) {
+        val error = s.error
+        if (error != null) {
+            stopAgent(error)
+            return
+        }
+        if (s.action == "done") {
+            stopAgent("✅ " + s.text.ifBlank { "تم" })
+            return
+        }
+        if (s.action == "ask_user") {
+            stopAgent("❓ " + s.text + "\nأجبني بالمايك أو الكيبورد")
+            asking = true
+            return
+        }
+
+        val signature = "${s.action}:${s.id}:${s.x}:${s.y}:${s.text}"
+        repeats = if (signature == lastSignature) repeats + 1 else 0
+        lastSignature = signature
+        if (repeats >= 3 && s.action != "swipe" && s.action != "wait") {
+            stopAgent("توقفت لأن الخطوة تتكرر دون نتيجة")
+            return
+        }
+
+        say(s.thought.ifBlank { s.action })
+        val node = nodes.getOrNull(s.id)
+        val size = screen()
+        var point: Point? = null
+        if (node != null) {
+            val r = bounds(node)
+            point = Point(r.centerX(), r.centerY())
+        } else if (s.x >= 0 && s.y >= 0) {
+            point = Point(s.x * size.x / 1000, s.y * size.y / 1000)
+        }
+
+        val canCommit = s.action in listOf("tap", "long_press", "enter", "drag")
+        val target = point?.let { textAt(it.x, it.y).lowercase() } ?: ""
+        if (canCommit && (s.sensitive || sensitiveWords.any { target.contains(it) })) {
+            confirm(s, node, point)
+        } else {
+            perform(s, node, point)
+        }
+    }
+
+    private fun confirm(s: AgentStep, node: AccessibilityNodeInfo?, point: Point?) {
+        closePanel()
+        if (point != null) moveCursor(point)
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.background = round("#F20F172A", 24)
+        box.setPadding(dp(12), dp(12), dp(12), dp(12))
+
+        val typed = history.lastOrNull { it.startsWith("type") }?.substringBefore(" | ") ?: ""
+        val title = TextView(this)
+        title.text = "تأكيد: ${s.thought}\n$typed"
+        title.setTextColor(Color.WHITE)
+        box.addView(title)
+
+        val yes = chip("تأكيد", "#16A34A", 16f)
+        yes.setOnClickListener {
+            closePanel()
+            ui.postDelayed({ if (running) perform(s, node, point) }, 300)
+        }
+        val no = chip("إلغاء", "#DC2626", 16f)
+        no.setOnClickListener { stopAgent("تم إلغاء الإجراء") }
+        box.addView(yes)
+        box.addView(no)
+
+        val p = params(dp(300), WindowManager.LayoutParams.WRAP_CONTENT, touchable)
+        p.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+        p.y = dp(60)
+        wm.addView(box, p)
+        panel = box
+    }
+
+    private fun perform(s: AgentStep, node: AccessibilityNodeInfo?, point: Point?) {
+        var result = "ok"
+        var wait = 1300L
+        val size = screen()
+        when (s.action) {
+            "tap", "long_press" -> {
+                if (point == null) result = "no target" else {
+                    val long = s.action == "long_press"
+                    moveCursor(point)
+                    ui.postDelayed({
+                        cursor.ripple()
+                        gesture(point, point, if (long) 800L else 70L)
+                    }, 350)
+                    wait = if (long) 2200L else 1600L
+                }
+            }
+            "drag" -> {
+                if (point == null || s.x2 < 0 || s.y2 < 0) result = "no target" else {
+                    val end = Point(s.x2 * size.x / 1000, s.y2 * size.y / 1000)
+                    moveCursor(point)
+                    ui.postDelayed({
+                        moveCursor(end, 700L)
+                        gesture(point, end, 700L)
+                    }, 350)
+                    wait = 2000L
+                }
+            }
+            "swipe" -> {
+                val cx = size.x / 2
+                val cy = size.y / 2
+                val ax = size.x * 3 / 10
+                val ay = size.y / 4
+                val path = when (s.direction) {
+                    "down" -> Point(cx, cy - ay) to Point(cx, cy + ay)
+                    "left" -> Point(cx + ax, cy) to Point(cx - ax, cy)
+                    "right" -> Point(cx - ax, cy) to Point(cx + ax, cy)
+                    else -> Point(cx, cy + ay) to Point(cx, cy - ay)
+                }
+                gesture(path.first, path.second, 350L)
+            }
+            "type" -> result = typeText(s.text, node, point)
+            "enter" -> {
+                val field = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: node
+                val sent = Build.VERSION.SDK_INT >= 30 && field != null &&
+                    field.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                if (!sent) result = "enter failed, tap the button instead"
+            }
+            "back" -> performGlobalAction(GLOBAL_ACTION_BACK)
+            "home" -> performGlobalAction(GLOBAL_ACTION_HOME)
+            "recents" -> performGlobalAction(GLOBAL_ACTION_RECENTS)
+            "notifications" -> performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
+            "open_app" -> {
+                if (!openApp(s.text)) result = "app not found"
+                wait = 2500L
+            }
+            "wait" -> wait = 2500L
+            else -> result = "unknown action"
+        }
+        history.add("${s.action} ${s.text} | $result | ${s.note}")
+        later(wait)
+    }
+
+    private fun typeText(text: String, node: AccessibilityNodeInfo?, point: Point?): String {
+        val field = if (node != null && node.isEditable) node else nodes.firstOrNull {
+            it.isEditable && (point == null || bounds(it).contains(point.x, point.y))
+        }
+        if (field == null) return "no input field, tap it first"
+        if (field.isPassword) return "refused: password field"
+        val args = Bundle()
+        args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        field.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        val ok = field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        return if (ok) "ok" else "typing failed"
+    }
+
+    private fun openApp(name: String): Boolean {
+        val query = name.trim().lowercase()
+        if (query.isEmpty()) return false
+        val main = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val all = packageManager.queryIntentActivities(main, 0)
+        val match = all.firstOrNull { it.loadLabel(packageManager).toString().lowercase() == query }
+            ?: all.firstOrNull { it.loadLabel(packageManager).toString().lowercase().contains(query) }
+            ?: return false
+        val launch = packageManager.getLaunchIntentForPackage(match.activityInfo.packageName) ?: return false
+        startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        return true
+    }
+
+    // ---------- قراءة الشاشة واللمس ----------
+
+    private fun allNodes(): List<AccessibilityNodeInfo> {
+        val list = mutableListOf<AccessibilityNodeInfo>()
+        fun walk(n: AccessibilityNodeInfo?) {
+            if (n == null) return
+            list.add(n)
+            for (i in 0 until n.childCount) walk(n.getChild(i))
+        }
+        walk(rootInActiveWindow)
+        return list
+    }
+
+    private fun bounds(n: AccessibilityNodeInfo): Rect {
+        val r = Rect()
+        n.getBoundsInScreen(r)
+        return r
+    }
+
+    private fun labelOf(n: AccessibilityNodeInfo): String {
+        if (n.isPassword) return "password field"
+        return (n.text ?: n.contentDescription ?: "").toString().replace("\n", " ").trim()
+    }
+
+    private fun textAt(x: Int, y: Int): String =
+        allNodes().filter { bounds(it).contains(x, y) }.joinToString(" ") { labelOf(it) }
+
+    private fun passThrough(on: Boolean) {
+        bubbleParams.flags = if (on) touchable or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE else touchable
+        wm.updateViewLayout(bubble, bubbleParams)
+    }
+
+    private fun gesture(from: Point, to: Point, duration: Long) {
+        val path = Path()
+        path.moveTo(maxOf(from.x, 0).toFloat(), maxOf(from.y, 0).toFloat())
+        if (from != to) path.lineTo(maxOf(to.x, 0).toFloat(), maxOf(to.y, 0).toFloat())
+        passThrough(true)
+        val stroke = GestureDescription.StrokeDescription(path, 0L, duration)
+        ui.postDelayed({
+            dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+        }, 60)
+        ui.postDelayed({ passThrough(false) }, duration + 300)
+    }
+
+    // ---------- الماوس ----------
+
+    private fun createCursor() {
+        cursor = CursorView()
+        cursor.visibility = View.GONE
+        cursorParams = params(dp(90), dp(90), passive)
+        wm.addView(cursor, cursorParams)
+    }
+
+    private fun moveCursor(target: Point, time: Long = 300L) {
+        val half = dp(45)
+        if (cursor.visibility != View.VISIBLE) {
+            cursorParams.x = screen().x / 2 - half
+            cursorParams.y = screen().y / 2 - half
+            cursor.visibility = View.VISIBLE
+        }
+        val fromX = cursorParams.x
+        val fromY = cursorParams.y
+        animator?.cancel()
+        val a = ValueAnimator.ofFloat(0f, 1f)
+        a.duration = time
+        a.addUpdateListener {
+            val t = it.animatedValue as Float
+            cursorParams.x = fromX + ((target.x - half - fromX) * t).toInt()
+            cursorParams.y = fromY + ((target.y - half - fromY) * t).toInt()
+            wm.updateViewLayout(cursor, cursorParams)
+        }
+        animator = a
+        a.start()
+    }
+
+    private inner class CursorView : View(this@KfgAccessibilityService) {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private var wave = 1f
+
+        fun ripple() {
+            val a = ValueAnimator.ofFloat(0f, 1f)
+            a.duration = 450
+            a.addUpdateListener {
+                wave = it.animatedValue as Float
+                invalidate()
+            }
+            a.start()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val c = width / 2f
+            val u = dp(1).toFloat()
+            if (wave < 1f) {
+                paint.shader = null
+                paint.clearShadowLayer()
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = 3 * u
+                paint.color = Color.argb((255 * (1 - wave)).toInt(), 56, 189, 248)
+                canvas.drawCircle(c, c, wave * 40 * u, paint)
+            }
+            val p = Path()
+            p.moveTo(c, c)
+            p.lineTo(c + 30 * u, c + 14 * u)
+            p.lineTo(c + 17 * u, c + 17 * u)
+            p.lineTo(c + 14 * u, c + 30 * u)
+            p.close()
+            paint.style = Paint.Style.FILL
+            paint.color = Color.WHITE
+            paint.shader = LinearGradient(
+                c, c, c + 30 * u, c + 30 * u,
+                Color.parseColor("#67E8F9"), Color.parseColor("#6366F1"), Shader.TileMode.CLAMP
+            )
+            paint.setShadowLayer(5 * u, 0f, 2 * u, Color.argb(140, 0, 0, 0))
+            canvas.drawPath(p, paint)
+            paint.shader = null
+            paint.clearShadowLayer()
+            paint.style = Paint.Style.STROKE
+            paint.strokeJoin = Paint.Join.ROUND
+            paint.strokeWidth = 2 * u
+            paint.color = Color.WHITE
+            canvas.drawPath(p, paint)
+        }
+    }
+}
+// END
