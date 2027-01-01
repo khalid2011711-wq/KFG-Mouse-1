@@ -14,6 +14,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -25,53 +26,34 @@ import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
-import android.view.animation.LinearInterpolator
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executors
 
-class JetDrawable : Drawable() {
-    var angle = 0f
-        set(value) {
-            field = value
-            invalidateSelf()
-        }
+class BubbleDrawable : Drawable() {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
 
     override fun draw(canvas: Canvas) {
-        val cx = bounds.exactCenterX()
-        val cy = bounds.exactCenterY()
-        val r = minOf(bounds.width(), bounds.height()) / 2f
+        val w = bounds.width().toFloat()
+        val h = bounds.height().toFloat()
+        val box = RectF(w * 0.03f, h * 0.03f, w * 0.97f, h * 0.97f)
         paint.style = Paint.Style.FILL
-        paint.shader = SweepGradient(cx, cy, intArrayOf(
-            Color.parseColor("#F8FAFC"), Color.parseColor("#64748B"), Color.parseColor("#E2E8F0"),
-            Color.parseColor("#475569"), Color.parseColor("#F8FAFC")), null)
-        canvas.drawCircle(cx, cy, r, paint)
-        paint.shader = null
-        paint.color = Color.parseColor("#0B1120")
-        canvas.drawCircle(cx, cy, r * 0.84f, paint)
+        paint.color = Color.parseColor("#161618")
+        canvas.drawRoundRect(box, w * 0.3f, h * 0.3f, paint)
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = w * 0.025f
+        paint.color = Color.parseColor("#77777D")
+        canvas.drawRoundRect(box, w * 0.3f, h * 0.3f, paint)
 
-        canvas.save()
-        canvas.rotate(angle, cx, cy)
-        val blade = Path()
-        blade.moveTo(cx, cy)
-        blade.quadTo(cx + r * 0.45f, cy - r * 0.5f, cx + r * 0.12f, cy - r * 0.8f)
-        blade.quadTo(cx - r * 0.1f, cy - r * 0.55f, cx, cy)
-        paint.shader = RadialGradient(cx, cy, r, Color.parseColor("#334155"),
-            Color.parseColor("#CBD5E1"), Shader.TileMode.CLAMP)
-        for (i in 0 until 14) {
-            canvas.drawPath(blade, paint)
-            canvas.rotate(360f / 14, cx, cy)
-        }
-        canvas.restore()
-
-        paint.shader = RadialGradient(cx, cy, r * 0.55f,
-            intArrayOf(Color.parseColor("#F59E0B"), Color.parseColor("#C2410C"), Color.parseColor("#1F1E1D")),
-            null, Shader.TileMode.CLAMP)
-        canvas.drawCircle(cx, cy, r * 0.5f, paint)
-        paint.shader = null
+        paint.strokeWidth = w * 0.055f
+        paint.color = Color.parseColor("#F2F2F4")
+        canvas.drawRoundRect(RectF(w * 0.27f, h * 0.30f, w * 0.73f, h * 0.70f), w * 0.07f, h * 0.07f, paint)
+        canvas.drawLine(w * 0.27f, h * 0.43f, w * 0.73f, h * 0.43f, paint)
+        paint.style = Paint.Style.FILL
+        canvas.drawCircle(w * 0.35f, h * 0.365f, w * 0.022f, paint)
+        canvas.drawCircle(w * 0.43f, h * 0.365f, w * 0.022f, paint)
     }
 
     override fun setAlpha(alpha: Int) {
@@ -98,13 +80,14 @@ class KfgAccessibilityService : AccessibilityService() {
     private lateinit var cursor: CursorView
     private lateinit var cursor2: CursorView
     private lateinit var status: TextView
-    private val jet = JetDrawable()
-    private var spinner: ValueAnimator? = null
     private val menu = mutableListOf<View>()
     private var panel: View? = null
     private val ui = Handler(Looper.getMainLooper())
     private val worker = Executors.newCachedThreadPool()
     private var recognizer: SpeechRecognizer? = null
+    private var listening = false
+    private var lastCommand = ""
+    private var lastCommandTime = 0L
     private var running = false
     private var runId = 0
     private var goal = ""
@@ -134,8 +117,8 @@ class KfgAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         isRunning = true
         wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        cursor = createCursor("#F59E0B")
-        cursor2 = createCursor("#38BDF8")
+        cursor = createCursor(false)
+        cursor2 = createCursor(true)
         createStatus()
         createBubble()
     }
@@ -150,7 +133,7 @@ class KfgAccessibilityService : AccessibilityService() {
         isRunning = false
         running = false
         runId++
-        spinner?.cancel()
+        CloudAgent.cancel()
         ui.removeCallbacksAndMessages(null)
         recognizer?.destroy()
         closeMenu()
@@ -182,7 +165,7 @@ class KfgAccessibilityService : AccessibilityService() {
         val d = GradientDrawable()
         d.setColor(Color.parseColor(color))
         d.cornerRadius = dp(radius).toFloat()
-        d.setStroke(dp(1), Color.parseColor("#D97757"))
+        d.setStroke(dp(1), Color.parseColor("#55555A"))
         return d
     }
 
@@ -198,12 +181,11 @@ class KfgAccessibilityService : AccessibilityService() {
     }
 
     private fun createBubble() {
-        bubble = chip("KFG", "#1F1E1D", 13f)
-        bubble.background = jet
+        bubble = chip("", "#161618", 12f)
+        bubble.background = BubbleDrawable()
         bubble.setPadding(0, 0, 0, 0)
-        bubble.typeface = Typeface.DEFAULT_BOLD
-        bubble.setShadowLayer(6f, 0f, 2f, Color.BLACK)
-        bubbleParams = params(dp(64), dp(64), touchable)
+        bubble.contentDescription = "KFG Mouse"
+        bubbleParams = params(dp(48), dp(48), touchable)
         bubbleParams.x = dp(8)
         bubbleParams.y = dp(220)
         var startX = 0
@@ -242,19 +224,6 @@ class KfgAccessibilityService : AccessibilityService() {
         wm.addView(bubble, bubbleParams)
     }
 
-    private fun spin(on: Boolean) {
-        spinner?.cancel()
-        spinner = null
-        if (!on) return
-        val a = ValueAnimator.ofFloat(0f, 360f)
-        a.duration = 900
-        a.repeatCount = ValueAnimator.INFINITE
-        a.interpolator = LinearInterpolator()
-        a.addUpdateListener { jet.angle = it.animatedValue as Float }
-        spinner = a
-        a.start()
-    }
-
     private fun openMenu() {
         val side = if (bubbleParams.x < screen().x / 2) 1 else -1
         val items = listOf<Pair<String, () -> Unit>>(
@@ -262,17 +231,17 @@ class KfgAccessibilityService : AccessibilityService() {
             "⌨️" to { showKeyboard() },
             "⚙️" to { openSettings() },
             "⏹" to {
-                recognizer?.cancel()
+                cancelVoice()
                 asking = false
                 stopAgent("تم الإيقاف")
             }
         )
-        val offsets = listOf(0 to -76, 66 to -38, 66 to 38, 0 to 76)
+        val offsets = listOf(0 to -62, 54 to -30, 54 to 30, 0 to 62)
         items.forEachIndexed { i, item ->
-            val b = chip(item.first, if (i == 3) "#B91C1C" else "#1F1E1D", 20f)
-            val p = params(dp(52), dp(52), touchable)
-            p.x = bubbleParams.x + dp(6) + dp(offsets[i].first) * side
-            p.y = bubbleParams.y + dp(6) + dp(offsets[i].second)
+            val b = chip(item.first, if (i == 3) "#B91C1C" else "#161618", 18f)
+            val p = params(dp(48), dp(48), touchable)
+            p.x = bubbleParams.x + dp(offsets[i].first) * side
+            p.y = bubbleParams.y + dp(offsets[i].second)
             b.setOnClickListener {
                 closeMenu()
                 item.second()
@@ -293,7 +262,7 @@ class KfgAccessibilityService : AccessibilityService() {
     }
 
     private fun createStatus() {
-        status = chip("", "#F21F1E1D", 13f)
+        status = chip("", "#F2161618", 13f)
         status.maxLines = 6
         status.visibility = View.GONE
         val p = params(dp(300), WindowManager.LayoutParams.WRAP_CONTENT, passive)
@@ -304,20 +273,21 @@ class KfgAccessibilityService : AccessibilityService() {
 
     private fun say(msg: String) {
         status.text = msg
-        status.visibility = View.VISIBLE
+        status.visibility = if (msg.isEmpty()) View.GONE else View.VISIBLE
     }
 
     private fun openSettings() {
+        cancelVoice()
         stopAgent("")
-        status.visibility = View.GONE
         startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
     private fun showKeyboard() {
         closePanel()
+        cancelVoice()
         if (running) stopAgent("اكتب أمرك")
         val row = LinearLayout(this)
-        row.background = round("#F21F1E1D", 24)
+        row.background = round("#F2161618", 24)
         row.setPadding(dp(8), dp(8), dp(8), dp(8))
         val input = EditText(this)
         input.hint = "اكتب الأمر..."
@@ -342,14 +312,23 @@ class KfgAccessibilityService : AccessibilityService() {
         input.requestFocus()
     }
 
+    // ---------- الصوت ----------
+    private fun cancelVoice() {
+        listening = false
+        recognizer?.destroy()
+        recognizer = null
+    }
+
     private fun listen() {
+        if (listening) return
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             say("فعّل إذن الميكروفون من التطبيق أولاً")
             return
         }
         if (running) stopAgent("")
+        cancelVoice()
+        listening = true
         say("تحدث الآن...")
-        recognizer?.destroy()
         val r = SpeechRecognizer.createSpeechRecognizer(this)
         recognizer = r
         r.setRecognitionListener(object : RecognitionListener {
@@ -361,9 +340,13 @@ class KfgAccessibilityService : AccessibilityService() {
             override fun onPartialResults(partialResults: Bundle?) {}
             override fun onEvent(eventType: Int, params: Bundle?) {}
             override fun onError(error: Int) {
+                if (!listening || recognizer !== r) return
+                listening = false
                 say("تعذر سماع الأمر (رمز $error)")
             }
             override fun onResults(results: Bundle?) {
+                if (!listening || recognizer !== r) return
+                listening = false
                 val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
                 if (spoken.isNullOrBlank()) say("لم يصل نص صوتي") else start(spoken)
             }
@@ -382,6 +365,13 @@ class KfgAccessibilityService : AccessibilityService() {
             say("أدخل مفتاح API من الإعدادات")
             return
         }
+        val now = SystemClock.elapsedRealtime()
+        if (text == lastCommand && now - lastCommandTime < 3000) return
+        lastCommand = text
+        lastCommandTime = now
+        CloudAgent.cancel()
+        ui.removeCallbacksAndMessages(null)
+        passThrough(false)
         if (asking) {
             history.add("User answered: $text")
             goal = "$goal. $text"
@@ -399,7 +389,6 @@ class KfgAccessibilityService : AccessibilityService() {
         val main = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         apps = packageManager.queryIntentActivities(main, 0)
             .joinToString(", ") { it.loadLabel(packageManager).toString() }
-        spin(true)
         say("الهدف: $goal")
         later(500)
     }
@@ -407,7 +396,8 @@ class KfgAccessibilityService : AccessibilityService() {
     private fun stopAgent(msg: String) {
         runId++
         running = false
-        spin(false)
+        CloudAgent.cancel()
+        lastCommand = ""
         ui.removeCallbacksAndMessages(null)
         closePanel()
         cursor.hide()
@@ -415,7 +405,7 @@ class KfgAccessibilityService : AccessibilityService() {
         showOverlays(true)
         passThrough(false)
         say(msg)
-        ui.postDelayed({ status.visibility = View.GONE }, 10000)
+        ui.postDelayed({ if (!listening) status.visibility = View.GONE }, 10000)
     }
 
     private fun later(delay: Long) {
@@ -467,12 +457,12 @@ class KfgAccessibilityService : AccessibilityService() {
                         done(null)
                         return
                     }
-                    val scale = 1280f / maxOf(bitmap.width, bitmap.height)
+                    val scale = 1024f / maxOf(bitmap.width, bitmap.height)
                     val small = Bitmap.createScaledBitmap(
                         bitmap, (bitmap.width * scale).toInt(), (bitmap.height * scale).toInt(), true
                     )
                     val out = ByteArrayOutputStream()
-                    small.compress(Bitmap.CompressFormat.JPEG, 75, out)
+                    small.compress(Bitmap.CompressFormat.JPEG, 65, out)
                     done(Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP))
                 }
                 override fun onFailure(errorCode: Int) {
@@ -488,13 +478,13 @@ class KfgAccessibilityService : AccessibilityService() {
         val size = screen()
         nodes = allNodes()
             .filter { it.isVisibleToUser && (it.isClickable || it.isEditable || it.isScrollable || it.isCheckable || labelOf(it).isNotEmpty()) }
-            .take(120)
+            .take(100)
         val list = nodes.mapIndexed { i, n ->
             val r = bounds(n)
             val type = if (n.isEditable) "input" else if (n.isClickable) "button"
                 else if (n.isScrollable) "scroll" else "text"
             val state = if (n.isCheckable) (if (n.isChecked) " (on)" else " (off)") else ""
-            "[$i] $type \"${labelOf(n).take(200)}\"$state @(${r.centerX() * 1000 / size.x},${r.centerY() * 1000 / size.y})"
+            "[$i] $type \"${labelOf(n).take(100)}\"$state @(${r.centerX() * 1000 / size.x},${r.centerY() * 1000 / size.y})"
         }.joinToString("\n")
         if (list == lastScreen && history.isNotEmpty()) {
             history.add("Note: element list did not change after the last step, check the screenshot")
@@ -503,6 +493,10 @@ class KfgAccessibilityService : AccessibilityService() {
         val currentGoal = goal
         val past = history.toList()
         val installed = apps
+        val currentStep = steps
+        ui.postDelayed({
+            if (running && myRun == runId && steps == currentStep) say("⏳ أنتظر رد النموذج...")
+        }, 8000)
         worker.execute {
             val s = CloudAgent.nextStep(key, model, currentGoal, list, installed, past, image)
             ui.post {
@@ -567,7 +561,7 @@ class KfgAccessibilityService : AccessibilityService() {
         if (point != null) cursor.moveTo(point)
         val box = LinearLayout(this)
         box.orientation = LinearLayout.VERTICAL
-        box.background = round("#F21F1E1D", 24)
+        box.background = round("#F2161618", 24)
         box.setPadding(dp(12), dp(12), dp(12), dp(12))
         val typed = history.lastOrNull { it.startsWith("type") }?.substringBefore(" | ") ?: ""
         val title = TextView(this)
@@ -595,7 +589,7 @@ class KfgAccessibilityService : AccessibilityService() {
         var wait = 1500L
         val size = screen()
         val other = second(s)
-        if (s.action != "multi_tap" && s.action != "hold_tap") cursor2.hide()
+        if (s.action != "multi_tap" && s.action != "hold_tap" && s.action != "pinch") cursor2.hide()
         when (s.action) {
             "tap", "long_press" -> {
                 if (point == null) result = "no target" else {
@@ -605,7 +599,7 @@ class KfgAccessibilityService : AccessibilityService() {
                     ui.postDelayed({
                         cursor.ripple()
                         gesture(stroke(point, point, 0L, time))
-                    }, 350)
+                    }, 260)
                     wait = if (long) 2200L else 1700L
                 }
             }
@@ -621,7 +615,7 @@ class KfgAccessibilityService : AccessibilityService() {
                             stroke(point, point, 0L, if (hold) 1200L else 80L),
                             stroke(other, other, if (hold) 300L else 0L, 80L)
                         )
-                    }, 350)
+                    }, 260)
                     wait = 2200L
                 }
             }
@@ -641,7 +635,7 @@ class KfgAccessibilityService : AccessibilityService() {
                     cursor.moveTo(a2, 500L)
                     cursor2.moveTo(b2, 500L)
                     gesture(stroke(a, a2, 0L, 500L), stroke(b, b2, 0L, 500L))
-                }, 350)
+                }, 260)
                 wait = 2000L
             }
             "drag" -> {
@@ -650,7 +644,7 @@ class KfgAccessibilityService : AccessibilityService() {
                     ui.postDelayed({
                         cursor.moveTo(other, 700L)
                         gesture(stroke(point, other, 0L, 700L))
-                    }, 350)
+                    }, 260)
                     wait = 2200L
                 }
             }
@@ -763,15 +757,15 @@ class KfgAccessibilityService : AccessibilityService() {
     }
 
     // ---------- الماوس ----------
-    private fun createCursor(color: String): CursorView {
-        val view = CursorView(Color.parseColor(color))
+    private fun createCursor(isSecond: Boolean): CursorView {
+        val view = CursorView(isSecond)
         view.visibility = View.GONE
-        view.layout = params(dp(90), dp(90), passive)
+        view.layout = params(dp(56), dp(56), passive)
         wm.addView(view, view.layout)
         return view
     }
 
-    private inner class CursorView(private val tint: Int) : View(this@KfgAccessibilityService) {
+    private inner class CursorView(private val isSecond: Boolean) : View(this@KfgAccessibilityService) {
         lateinit var layout: WindowManager.LayoutParams
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         private var wave = 1f
@@ -782,8 +776,8 @@ class KfgAccessibilityService : AccessibilityService() {
             visibility = GONE
         }
 
-        fun moveTo(target: Point, time: Long = 300L) {
-            val half = dp(45)
+        fun moveTo(target: Point, time: Long = 230L) {
+            val half = dp(28)
             if (visibility != VISIBLE) {
                 layout.x = screen().x / 2 - half
                 layout.y = screen().y / 2 - half
@@ -806,7 +800,7 @@ class KfgAccessibilityService : AccessibilityService() {
 
         fun ripple() {
             val a = ValueAnimator.ofFloat(0f, 1f)
-            a.duration = 450
+            a.duration = 300
             a.addUpdateListener {
                 wave = it.animatedValue as Float
                 invalidate()
@@ -816,31 +810,41 @@ class KfgAccessibilityService : AccessibilityService() {
 
         override fun onDraw(canvas: Canvas) {
             val c = width / 2f
-            val u = dp(1).toFloat()
+            val u = resources.displayMetrics.density
             if (wave < 1f) {
+                val alpha = (180 * (1 - wave)).toInt()
                 paint.clearShadowLayer()
+                paint.pathEffect = null
                 paint.style = Paint.Style.STROKE
-                paint.strokeWidth = 2 * u
-                paint.color = tint
-                paint.alpha = (255 * (1 - wave)).toInt()
-                canvas.drawCircle(c, c, wave * 38 * u, paint)
+                paint.strokeWidth = 3 * u
+                paint.color = Color.argb(alpha, 255, 255, 255)
+                canvas.drawCircle(c, c, wave * 18 * u, paint)
+                paint.strokeWidth = 1.5f * u
+                paint.color = Color.argb(alpha, 28, 28, 30)
+                canvas.drawCircle(c, c, wave * 18 * u, paint)
             }
             val p = Path()
             p.moveTo(c, c)
-            p.lineTo(c, c + 27 * u)
-            p.lineTo(c + 7 * u, c + 21 * u)
-            p.lineTo(c + 19 * u, c + 20 * u)
+            p.lineTo(c, c + 19 * u)
+            p.lineTo(c + 5 * u, c + 14.5f * u)
+            p.lineTo(c + 13.5f * u, c + 14 * u)
             p.close()
-            paint.style = Paint.Style.FILL
-            paint.color = Color.WHITE
-            paint.setShadowLayer(4 * u, 0f, 2 * u, Color.argb(120, 0, 0, 0))
-            canvas.drawPath(p, paint)
-            paint.clearShadowLayer()
+            paint.pathEffect = CornerPathEffect(2 * u)
             paint.style = Paint.Style.STROKE
             paint.strokeJoin = Paint.Join.ROUND
-            paint.strokeWidth = 2 * u
-            paint.color = tint
+            paint.strokeWidth = 2.5f * u
+            paint.color = Color.WHITE
+            paint.setShadowLayer(3 * u, 0f, 1.5f * u, Color.argb(100, 0, 0, 0))
             canvas.drawPath(p, paint)
+            paint.clearShadowLayer()
+            paint.style = Paint.Style.FILL
+            paint.color = Color.parseColor("#1C1C1E")
+            canvas.drawPath(p, paint)
+            paint.pathEffect = null
+            if (isSecond) {
+                paint.color = Color.WHITE
+                canvas.drawCircle(c + 4 * u, c + 9.5f * u, 1.8f * u, paint)
+            }
         }
     }
 }
