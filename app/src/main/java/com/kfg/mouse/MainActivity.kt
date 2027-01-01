@@ -11,6 +11,7 @@ import android.provider.Settings
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.widget.*
 import org.json.JSONObject
 
@@ -23,6 +24,21 @@ class MainActivity : Activity() {
     private val orange = Color.parseColor("#D97757")
     private val line = Color.parseColor("#E5E2D9")
     private val thin = Typeface.create("sans-serif-light", Typeface.NORMAL)
+
+    private val providers = listOf(
+        "auto" to "تلقائي (حسب المفتاح)",
+        "gemini" to "Google Gemini",
+        "openrouter" to "OpenRouter",
+        "openai" to "OpenAI",
+        "claude" to "Anthropic Claude",
+        "groq" to "Groq",
+        "deepseek" to "DeepSeek",
+        "mistral" to "Mistral",
+        "xai" to "xAI Grok",
+        "together" to "Together",
+        "cohere" to "Cohere",
+        "custom" to "شركة أخرى (رابط مخصص)"
+    )
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
@@ -52,6 +68,25 @@ class MainActivity : Activity() {
         background = shape(cream, line)
         setPadding(dp(14), dp(12), dp(14), dp(12))
         layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) }
+    }
+
+    private fun picker(selected: String) = Spinner(this).apply {
+        val names = providers.map { it.second }
+        adapter = object : ArrayAdapter<String>(this@MainActivity, android.R.layout.simple_spinner_item, names) {
+            private fun paint(v: View): View {
+                (v as TextView).setTextColor(ink)
+                v.setBackgroundColor(Color.WHITE)
+                v.setPadding(dp(12), dp(12), dp(12), dp(12))
+                return v
+            }
+
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View =
+                paint(super.getView(position, convertView, parent))
+
+            override fun getDropDownView(position: Int, convertView: View?, parent: ViewGroup): View =
+                paint(super.getView(position, convertView, parent))
+        }
+        setSelection(providers.indexOfFirst { it.first == selected }.coerceAtLeast(0))
     }
 
     private fun button(value: String, filled: Boolean, action: () -> Unit) = Button(this).apply {
@@ -85,9 +120,13 @@ class MainActivity : Activity() {
         val stored = prefs.getString("api_key", "") ?: ""
         val cfg = if (stored.startsWith("{")) JSONObject(stored) else JSONObject().put("key", stored)
 
+        val company = picker(cfg.optString("provider", "auto"))
         val key = field("مفتاح API", cfg.optString("key"), true)
-        val model = field("اسم النموذج", prefs.getString("model", "gemini-flash-lite-latest") ?: "")
-        val url = field("رابط API (للشركات الأخرى فقط)", cfg.optString("url"))
+        val model = field("Model ID", prefs.getString("model", "gemini-flash-lite-latest") ?: "")
+        val url = field("Base URL (للشركة المخصصة)", cfg.optString("url"))
+        val max = field("max_tokens", cfg.optInt("max", 4096).toString()).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER
+        }
         val commands = field("مثال: صباحي = افتح الطقس ثم افتح المنبه", "").apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
             minLines = 3
@@ -114,14 +153,21 @@ class MainActivity : Activity() {
             val main = key.text.toString().trim()
             val name = model.text.toString().trim()
             val link = url.text.toString().trim()
+            val chosen = providers[company.selectedItemPosition].first
             if (main.isEmpty() || name.isEmpty()) {
                 toast("أدخل المفتاح واسم النموذج")
+            } else if (chosen == "custom" && link.isEmpty()) {
+                toast("أدخل رابط الشركة")
             } else if (link.isNotEmpty() && !link.startsWith("https://")) {
                 toast("الرابط يجب أن يبدأ بـ https://")
             } else {
+                val tokens = (max.text.toString().toIntOrNull() ?: 4096).coerceIn(256, 65536)
+                max.setText(tokens.toString())
                 val data = JSONObject()
+                    .put("provider", chosen)
                     .put("key", main)
                     .put("url", link)
+                    .put("max", tokens)
                     .put("cmds", commands.text.toString().trim())
                     .put("screen", screen.isChecked)
                 prefs.edit()
@@ -142,7 +188,8 @@ class MainActivity : Activity() {
             addView(label("✳ KFG ماوس", 32f, orange))
             addView(label("كيف أساعدك اليوم؟", 20f, ink))
             addView(status)
-            addView(card("النموذج", key, model, url))
+            addView(card("النموذج", company, key, model, url,
+                label("الحد الأقصى للرد (max_tokens)", 13f, gray), max))
             addView(card("أوامري المخصصة", label("أمر في كل سطر: الاسم = ماذا يفعل", 13f, gray), commands))
             addView(card("الخصوصية والصوت", screen, label("نصوص الشاشة تُرسل للنموذج في كل الأحوال", 12f, gray), lang))
             addView(save)
