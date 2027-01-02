@@ -86,6 +86,18 @@ class KfgAccessibilityService : AccessibilityService() {
     private val worker = Executors.newCachedThreadPool()
     private var recognizer: SpeechRecognizer? = null
     private var listening = false
+    private var tVoiceEnd = 0L
+    private var tCommand = 0L
+    private var tFirstAction = 0L
+
+    private fun timing(): String {
+        if (tFirstAction == 0L) return ""
+        val now = SystemClock.elapsedRealtime()
+        val text = "⏱ استجابة %.1f ث | تنفيذ %.1f ث\n".format(
+            (tFirstAction - tCommand) / 1000.0, (now - tFirstAction) / 1000.0)
+        tFirstAction = 0L
+        return text
+    }
     private var lastCommand = ""
     private var lastCommandTime = 0L
     private var running = false
@@ -336,7 +348,7 @@ class KfgAccessibilityService : AccessibilityService() {
             override fun onBeginningOfSpeech() {}
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() {}
+            override fun onEndOfSpeech() { tVoiceEnd = SystemClock.elapsedRealtime() }
             override fun onPartialResults(partialResults: Bundle?) {}
             override fun onEvent(eventType: Int, params: Bundle?) {}
             override fun onError(error: Int) {
@@ -369,6 +381,9 @@ class KfgAccessibilityService : AccessibilityService() {
         if (text == lastCommand && now - lastCommandTime < 3000) return
         lastCommand = text
         lastCommandTime = now
+        tCommand = if (tVoiceEnd > 0L) tVoiceEnd else now
+        tVoiceEnd = 0L
+        tFirstAction = 0L
         CloudAgent.cancel()
         ui.removeCallbacksAndMessages(null)
         passThrough(false)
@@ -404,7 +419,7 @@ class KfgAccessibilityService : AccessibilityService() {
         cursor2.hide()
         showOverlays(true)
         passThrough(false)
-        say(msg)
+        say(timing() + msg)
         ui.postDelayed({ if (!listening) status.visibility = View.GONE }, 10000)
     }
 
@@ -586,6 +601,7 @@ class KfgAccessibilityService : AccessibilityService() {
 
     private fun perform(s: AgentStep, node: AccessibilityNodeInfo?, point: Point?) {
         var result = "ok"
+        if (tFirstAction == 0L) tFirstAction = SystemClock.elapsedRealtime()
         var wait = 1500L
         val size = screen()
         val other = second(s)
